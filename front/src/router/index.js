@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { supabase } from '@/supabase/supabase';
+import { useAuthStore } from '@/stores/auth.store'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -20,10 +20,12 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   if (to.meta.requiresAuth) {
-    const { data: { session }, error } = await supabase.auth.getSession()
-    if (error || !session) {
-      return { path: '/' }
+    try {
+      if (await useAuthStore().checkSessionAndRedirect()) return
+    } catch (error) {
+      console.error('Erreur de vérification de session :', error)
     }
+    return { path: '/' }
   }
 })
 

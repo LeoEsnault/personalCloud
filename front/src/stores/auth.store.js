@@ -1,61 +1,46 @@
-import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
-import { supabase } from '@/supabase/supabase'
+import axios from 'axios'
 
 export const useAuthStore = defineStore('auth', () => {
+  async function login(username, password) {
+    const { data } = await axios.post(`${import.meta.env.VITE_BACK_URL}/auth/login`, {
+      username,
+      password,
+    })
+    localStorage.setItem('token', data.token)
+  }
 
-    async function login(email, password) {
-        try{
-        const { data, error } = await supabase.auth.signInWithPassword({
-            email: email,
-            password: password
-        })
-        if(error){
-            throw error
-        }
-        if(data){
-               const user_id = data.user.id
-                localStorage.setItem('user_id', user_id)
+  async function checkSessionAndRedirect() {
+    const token = localStorage.getItem('token')
+    if (!token) return false
 
-                const token = data.session.access_token
-                localStorage.setItem('token', token)
-            return data
-        } 
-         }
-        catch (error) {
-        console.error('Error signing in:', error)
-        } 
-        }
-    
-    async function checkSessionAndRedirect() {
     try {
-        const { data, error } = await supabase.auth.getSession()
+      await axios.get(`${import.meta.env.VITE_BACK_URL}/auth/session`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      return true
+    } catch (error) {
+      if (error.response?.status === 401) {
+        localStorage.removeItem('token')
+        return false
+      }
+      throw error
+    }
+  }
 
-        if (error) {
-        console.error('Erreur session :', error.message)
-        return
-        }
-        if (data.session) {
-        return
-        }
-        if (!data.session) {
-        return error
-        }
-    } catch (err) {
-        console.error('Erreur inattendue :', err)
+  async function logout() {
+    const token = localStorage.getItem('token')
+    try {
+      if (token) {
+        await axios.post(`${import.meta.env.VITE_BACK_URL}/auth/logout`, null, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      }
+    } finally {
+      localStorage.removeItem('token')
+      localStorage.removeItem('user_id')
     }
-    }
-    async function logout() {
-        try {
-            const { error } = await supabase.auth.signOut()
-            if (error) {
-                throw error
-            }
-            localStorage.removeItem('user_id')
-            localStorage.removeItem('token')
-        } catch (error) {
-            console.error('Error signing out:', error)
-        }
-    }
+  }
+
   return { login, checkSessionAndRedirect, logout }
 })

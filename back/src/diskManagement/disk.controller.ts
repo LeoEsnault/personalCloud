@@ -6,10 +6,10 @@ import { DiskService } from "./disk.service";
 import { FastifyReply, FastifyRequest } from 'fastify'; 
 import * as path from 'path';
 import * as fs from 'fs';
-import { SupabaseAuthGuard } from "@src/supabase/supabase.authGuard";
+import { AuthGuard } from "../auth/auth.guard";
 import "@fastify/multipart";
 
-@UseGuards(SupabaseAuthGuard)
+@UseGuards(AuthGuard)
 @Controller('disk')
 export class DiskController {
     constructor(private readonly diskService: DiskService) {}

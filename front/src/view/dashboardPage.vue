@@ -692,8 +692,14 @@ const closeMedia = async () => {
 };
 
 async function logout() {
-  await authStore.logout();
-  router.push('/');
+  try {
+    await authStore.logout();
+  } catch (error) {
+    console.error('Erreur de déconnexion :', error);
+    toast.error('Impossible de révoquer la session sur le serveur.');
+  } finally {
+    router.push('/');
+  }
 }
 
 onMounted(async () => {

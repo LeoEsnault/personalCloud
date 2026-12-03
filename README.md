@@ -7,53 +7,44 @@ Vous installer le répertoire sur un de vos postes (qui doit être allumé et co
 Vous ou vos proches peuvent se connecter et accéder aux disques du poste et y copier/récupérer dossiers et fichiers.
 Vous pouvez aussi vous servir de l'app pour regarder vos photos et vidéos directement depuis le naviguateur.
 
-1- Securiser avec supabase
-
-créer un compte sur:
-
-https://supabase.com/dashboard/sign-up
-
-assurer vous d'avoir des identifiants fort (personal reste un accès à un de vos poste il doit être sécurisé)
-
-puis sur votre projet dans "projet setting/api key" créer une clef api, conserver la et ne la communiquer pas.
-
-puis dans "projet overview" copier l'url de votre base supabase
-
-Enfin dans "Authentification" créer autant d'utilisateur que vous le désirez.
-
-* Vous pouvez modifier la durée de validité des tokens qui sécurisent les accès depuis "projet setting/ JWT keys".
-
-2- Télécharger le projet.
+1- Télécharger le projet.
 
 Depuis un terminal avec git clone 
 
-3- Creer vos variables
+2- Créer vos variables
 
-à la racine de front et à la racine de back créer un fichier ".env"
-à l'intérieur copier l'url de votre supabase et la clef.
+Créer un fichier `.env` dans `back` :
 
-pour le back
+```env
+AUTH_USERNAME=votre_identifiant
+AUTH_PASSWORD=votre_mot_de_passe_fort
+FRONTEND_URL=https://adresse-de-votre-front
+```
 
-SUPABASE_URL=https://monProjet
-SUPABASE_KEY=MaClefSupabase
-FRONTEND_URL=http://ladressedemonserveur.co
+Choisissez un identifiant et un mot de passe forts et gardez ce fichier secret.
+Un seul compte est disponible. Les jetons expirent après une heure, sont révoqués
+à la déconnexion et ne survivent pas au redémarrage du backend.
 
+Créer un fichier `.env` dans `front` :
 
-pour le front 
+```env
+VITE_BACK_URL=https://adresse-de-votre-back
+```
 
-VITE_SUPABASE_URL=https://monProjet
-VITE_SUPABASE_PUBLISHABLE_KEY=MaClefSupabase
-VITE_BACK_URL=http://ladressedemonserveur.co
+Ne placez jamais les identifiants dans le `.env` du front : ses variables sont
+visibles dans le navigateur. Utilisez HTTPS pour le front et le backend, et
+protégez l'accès exposé à Internet contre les tentatives de connexion répétées
+(par exemple avec un proxy limitant les requêtes).
 
-4- Créer une redirection Nat ou un tunnel
+3- Créer une redirection Nat ou un tunnel
 
 utiliser des services comme cloudfare, ngrok, nginx (localTunnel est possible mais une modification des headers des requêtes devra être faite) pour créer un tunnel qui expose un port de votre poste pour le back et 1 pour le front
 
 vous pouvez utiliser aussi un certificat auto-signé, certbot avec une redirection nat de votre box.
 
-n'oublier pas de mettre l'url de votre front dans le src/main.ts  du back pour éviter les CORS
+n'oubliez pas de configurer `FRONTEND_URL` dans le `.env` du back pour les CORS.
 
-5- build et déployer
+4- build et déployer
 
 Pour le front lancer npm run build
 
