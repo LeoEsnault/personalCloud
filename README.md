@@ -58,7 +58,19 @@ n'oubliez pas de configurer `FRONTEND_URL` dans le `.env` du back pour les CORS.
   temporaire du système (`personalcloud-thumbnails-<uid>`). Elles sont
   régénérées si la taille ou la date de modification de l'original change.
   HEIC/HEIF est pris en charge pour les aperçus ; leur décodage est limité aux
-  fichiers de 100 Mio. Le téléchargement conserve le fichier original.
+  fichiers de 100 Mio. Les aperçus sont limités à 250 mégapixels pour éviter
+  une consommation excessive de mémoire. Le téléchargement conserve le fichier
+  original.
+- Les miniatures vidéo (MP4, MOV, MKV, WebM et OGG vidéo) utilisent la première
+  image décodable et le même cache. FFmpeg est téléchargé par `ffmpeg-static`
+  lors de `npm install` ou `npm ci` dans `back` : réinstallez les dépendances
+  sur le serveur cible plutôt que de copier `node_modules` depuis une autre
+  plateforme. Le binaire fourni peut être ancien ; pour utiliser une version
+  maintenue, définissez `FFMPEG_BIN` avec le chemin absolu de votre exécutable
+  FFmpeg. Le paquet et ses binaires sont distribués sous leurs licences
+  respectives ([ffmpeg-static](https://github.com/eugeneware/ffmpeg-static)).
+  Les vidéos sans piste image ou non décodables restent accessibles avec une
+  icône de lecture, sans miniature.
 - Les vidéos compatibles avec le navigateur sont lues par plages HTTP. Les
   liens de lecture contiennent un accès temporaire : ne les partagez pas.
   La lecture cesse d'être autorisée lorsque la session expire ou est révoquée.

@@ -3,10 +3,12 @@ import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify
 import multipart from '@fastify/multipart';
 import { getDiskInfo } from 'node-disk-info';
 import { createHash } from 'crypto';
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 const sharp: typeof import('sharp').default = require('sharp');
+const ffmpegPath: typeof import('ffmpeg-static').default = require('ffmpeg-static');
 import { InjectOptions, Response } from 'light-my-request';
 import { AuthService } from '../auth/auth.service';
 import { DiskModule } from './disk.module';
@@ -14,6 +16,40 @@ import { DiskService } from './disk.service';
 import { UploadService } from './upload.service';
 
 jest.mock('node-disk-info', () => ({ getDiskInfo: jest.fn() }));
+
+function solidJpeg(width: number, height: number): Buffer {
+  // Encode uniform grayscale blocks directly to avoid allocating a 200 MP raster.
+  const segment = (marker: number, data: Buffer) => {
+    const header = Buffer.alloc(4);
+    header.writeUInt16BE(marker, 0);
+    header.writeUInt16BE(data.length + 2, 2);
+    return Buffer.concat([header, data]);
+  };
+  const quantization = Buffer.alloc(65, 1);
+  quantization[0] = 0;
+  const frame = Buffer.alloc(9);
+  frame[0] = 8;
+  frame.writeUInt16BE(height, 1);
+  frame.writeUInt16BE(width, 3);
+  frame.set([1, 1, 0x11, 0], 5);
+  const huffman = (selector: number) => {
+    const table = Buffer.alloc(18);
+    table[0] = selector;
+    table[1] = 1;
+    return table;
+  };
+  const blocks = (width / 8) * (height / 8);
+  return Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    segment(0xffdb, quantization),
+    segment(0xffc0, frame),
+    segment(0xffc4, huffman(0)),
+    segment(0xffc4, huffman(0x10)),
+    segment(0xffda, Buffer.from([1, 1, 0, 0, 63, 0])),
+    Buffer.alloc(blocks / 4),
+    Buffer.from([0xff, 0xd9]),
+  ]);
+}
 
 describe('Disk transfers', () => {
   let app: NestFastifyApplication;
@@ -153,4 +189,75 @@ describe('Disk transfers', () => {
     const key = createHash('sha256').update(`${await fs.promises.realpath(imagePath)}\0${stat.size}\0${stat.mtimeMs}\0false`).digest('hex');
     await fs.promises.unlink(path.join(os.tmpdir(), `personalcloud-thumbnails-${process.getuid?.() ?? 'user'}`, `${key}.jpg`));
   });
+
+  it('creates a thumbnail for a 200-megapixel image and rejects images above the safety limit', async () => {
+    const imagePath = path.join(root, '200mp.jpg');
+    await fs.promises.writeFile(imagePath, solidJpeg(16000, 12504));
+    const metadata = await sharp(imagePath).metadata();
+    expect(metadata.width! * metadata.height!).toBe(200_064_000);
+    const response = await inject({ method: 'GET', url: `/disk/thumbnail?${query('200mp.jpg')}`, headers });
+    expect(response.statusCode).toBe(200);
+    expect((await sharp(response.rawPayload).metadata()).width).toBe(300);
+
+    await fs.promises.writeFile(path.join(root, 'oversized.jpg'), solidJpeg(16000, 15632));
+    const oversized = await inject({ method: 'GET', url: `/disk/thumbnail?${query('oversized.jpg')}`, headers });
+    expect(oversized.statusCode).toBe(422);
+    expect(oversized.json().message).toContain('250 mégapixels');
+
+    const stat = await fs.promises.stat(imagePath);
+    const key = createHash('sha256').update(`${await fs.promises.realpath(imagePath)}\0${stat.size}\0${stat.mtimeMs}\0false`).digest('hex');
+    await fs.promises.unlink(path.join(os.tmpdir(), `personalcloud-thumbnails-${process.getuid?.() ?? 'user'}`, `${key}.jpg`));
+  }, 20000);
+
+  it('creates and caches thumbnails for supported video containers', async () => {
+    if (!ffmpegPath) throw new Error('FFmpeg indisponible sur cette plateforme de test');
+    const cache = path.join(os.tmpdir(), `personalcloud-thumbnails-${process.getuid?.() ?? 'user'}`);
+    const cachedPaths: string[] = [];
+    const createVideo = (file: string, codec: string, color: string) => {
+      execFileSync(ffmpegPath, [
+        '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `color=${color}:s=64x48:r=5`,
+        '-t', '1', '-c:v', codec, '-threads', '1', '-pix_fmt', 'yuv420p', '-y', file,
+      ]);
+    };
+    const cacheFor = async (file: string) => {
+      const stat = await fs.promises.stat(file);
+      const key = createHash('sha256').update(`${await fs.promises.realpath(file)}\0${stat.size}\0${stat.mtimeMs}\0false`).digest('hex');
+      return path.join(cache, `${key}.jpg`);
+    };
+    try {
+      for (const [extension, codec] of [
+        ['mp4', 'mpeg4'], ['mov', 'mpeg4'], ['mkv', 'mpeg4'], ['webm', 'libvpx'], ['ogg', 'libtheora'],
+      ]) {
+        const name = `#video sample.${extension}`;
+        const file = path.join(root, name);
+        createVideo(file, codec, 'red');
+        const response = await inject({ method: 'GET', url: `/disk/thumbnail?${query(name)}`, headers });
+        expect(response.statusCode).toBe(200);
+        expect(response.headers['content-type']).toMatch(/^image\/jpeg/);
+        expect((await sharp(response.rawPayload).metadata()).width).toBe(300);
+
+        const cacheFile = await cacheFor(file);
+        cachedPaths.push(cacheFile);
+        const cached = await fs.promises.readFile(cacheFile);
+        const repeated = await inject({ method: 'GET', url: `/disk/thumbnail?${query(name)}`, headers });
+        expect(repeated.rawPayload.equals(cached)).toBe(true);
+
+        if (extension === 'mp4') {
+          createVideo(file, codec, 'blue');
+          const changedTime = new Date(Date.now() + 2000);
+          await fs.promises.utimes(file, changedTime, changedTime);
+          cachedPaths.push(await cacheFor(file));
+          const changed = await inject({ method: 'GET', url: `/disk/thumbnail?${query(name)}`, headers });
+          expect(changed.statusCode).toBe(200);
+          expect(changed.rawPayload.equals(cached)).toBe(false);
+        }
+      }
+
+      await fs.promises.writeFile(path.join(root, 'broken.mp4'), 'not a video');
+      const broken = await inject({ method: 'GET', url: `/disk/thumbnail?${query('broken.mp4')}`, headers });
+      expect(broken.statusCode).toBe(422);
+    } finally {
+      await Promise.all(cachedPaths.map((file) => fs.promises.unlink(file)));
+    }
+  }, 20000);
 });

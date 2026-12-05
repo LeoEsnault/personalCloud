@@ -1,11 +1,14 @@
-import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException, Logger, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { getDiskInfo } from 'node-disk-info';
+import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { createHash, randomUUID } from 'crypto';
 import * as AdmZip from 'adm-zip';
+const ffmpegPath: typeof import('ffmpeg-static').default = require('ffmpeg-static');
 const sharp: typeof import('sharp').default = require('sharp');
+const MAX_IMAGE_PIXELS = 250_000_000;
 
 const convertHeic = require('heic-convert') as (options: {
   buffer: Buffer;
@@ -15,9 +18,13 @@ const convertHeic = require('heic-convert') as (options: {
 
 @Injectable()
 export class DiskService {
+  private readonly logger = new Logger(DiskService.name);
   private disks: Awaited<ReturnType<typeof getDiskInfo>> = [];
   private disksFetchedAt = 0;
   private readonly cachePath = path.join(os.tmpdir(), `personalcloud-thumbnails-${process.getuid?.() ?? 'user'}`);
+  private readonly videoJobs = new Map<string, Promise<Buffer>>();
+  private videoActive = 0;
+  private readonly videoWaiters: Array<() => void> = [];
 
   private async prepareCache() {
     try {
@@ -104,6 +111,68 @@ export class DiskService {
     return (await fs.promises.readdir(directory)).filter((name) => name !== '.personalcloud-uploads');
   }
 
+  private async cacheThumbnail(cached: string, image: Buffer) {
+    const temporary = path.join(this.cachePath, `${randomUUID()}.tmp`);
+    try {
+      await fs.promises.writeFile(temporary, image, { flag: 'wx', mode: 0o600 });
+      await fs.promises.rename(temporary, cached);
+    } finally {
+      await fs.promises.unlink(temporary).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+    }
+  }
+
+  private async videoThumbnail(file: string, format: string, key: string, cached: string): Promise<Buffer> {
+    const existing = this.videoJobs.get(key);
+    if (existing) return existing;
+    const job = this.generateVideoThumbnail(file, format, cached);
+    this.videoJobs.set(key, job);
+    try {
+      return await job;
+    } finally {
+      this.videoJobs.delete(key);
+    }
+  }
+
+  private async generateVideoThumbnail(file: string, format: string, cached: string): Promise<Buffer> {
+    const executable = ffmpegPath;
+    if (!executable) throw new ServiceUnavailableException('FFmpeg indisponible sur cette plateforme');
+    if (this.videoActive < 2) {
+      this.videoActive++;
+    } else {
+      if (this.videoWaiters.length >= 100) throw new ServiceUnavailableException('Trop de miniatures vidéo en attente');
+      await new Promise<void>((resolve) => this.videoWaiters.push(resolve));
+    }
+    try {
+      const image = await new Promise<Buffer>((resolve, reject) => {
+        execFile(executable, [
+          '-nostdin', '-hide_banner', '-loglevel', 'error', '-threads', '1',
+          '-filter_threads', '1', '-protocol_whitelist', 'file,pipe',
+          '-f', format, '-i', file, '-map', '0:v:0',
+          '-frames:v', '1', '-vf', 'scale=300:300:force_original_aspect_ratio=decrease',
+          '-c:v', 'mjpeg', '-threads', '1', '-q:v', '4', '-f', 'image2pipe', 'pipe:1',
+        ], { encoding: 'buffer', timeout: 20000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+          if (error) {
+            this.logger.warn(`Échec de la miniature vidéo : ${stderr.toString().trim() || error.message}`);
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT' || error.killed) {
+              return reject(new ServiceUnavailableException('Génération de miniature vidéo indisponible', { cause: error }));
+            }
+            return reject(new UnprocessableEntityException('Impossible de générer la miniature vidéo', { cause: error }));
+          }
+          if (!stdout.length) return reject(new UnprocessableEntityException('La vidéo ne contient aucune image'));
+          resolve(stdout);
+        });
+      });
+      await this.cacheThumbnail(cached, image);
+      return image;
+    } finally {
+      const next = this.videoWaiters.shift();
+      if (next) next();
+      else this.videoActive--;
+    }
+  }
+
   async thumbnail(diskPath: string, filePath: string, preview = false): Promise<Buffer> {
     const file = await this.resolvePath(diskPath, filePath);
     const stat = await fs.promises.stat(file);
@@ -116,26 +185,31 @@ export class DiskService {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
+    const videoFormats: Record<string, string> = {
+      '.mp4': 'mov', '.mov': 'mov', '.mkv': 'matroska', '.webm': 'matroska', '.ogg': 'ogg',
+    };
+    const format = videoFormats[path.extname(file).toLowerCase()];
+    if (format) return this.videoThumbnail(file, format, key, cached);
     let input: string | Buffer = file;
     if (/\.(heic|heif)$/i.test(file)) {
       if (stat.size > 100 * 1024 * 1024) throw new BadRequestException('Image HEIC supérieure à 100 Mio');
       const original = await fs.promises.readFile(file);
       input = Buffer.from(await convertHeic({ buffer: original, format: 'JPEG', quality: 0.9 }));
     }
-    const image = await sharp(input, { limitInputPixels: 100_000_000 })
-      .rotate()
-      .resize({ width: preview ? 2048 : 300, height: preview ? 2048 : 300, fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: preview ? 85 : 75 })
-      .toBuffer();
-    const temporary = path.join(this.cachePath, `${randomUUID()}.tmp`);
+    let image: Buffer;
     try {
-      await fs.promises.writeFile(temporary, image, { flag: 'wx', mode: 0o600 });
-      await fs.promises.rename(temporary, cached);
-    } finally {
-      await fs.promises.unlink(temporary).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT') throw error;
-      });
+      image = await sharp(input, { limitInputPixels: MAX_IMAGE_PIXELS })
+        .rotate()
+        .resize({ width: preview ? 2048 : 300, height: preview ? 2048 : 300, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: preview ? 85 : 75 })
+        .toBuffer();
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Input image exceeds pixel limit') {
+        throw new UnprocessableEntityException('Image supérieure à 250 mégapixels', { cause: error });
+      }
+      throw error;
     }
+    await this.cacheThumbnail(cached, image);
     return image;
   }
 

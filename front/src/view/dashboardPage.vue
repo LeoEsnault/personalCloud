@@ -35,7 +35,7 @@
         <div v-if="filteredDisks.length" class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div 
             v-for="(disk, index) in filteredDisks" 
-            :key="index" 
+            :key="index"
             @click="handleDiskClick(disk)"
             class="cursor-pointer group bg-gray-50 border rounded-xl p-5 transition-all"
             :class="selectionedDisk === disk._mounted ? 'border-blue-500 bg-blue-50 shadow-sm' : 'border-gray-200 hover:bg-white hover:shadow-md'"
@@ -75,7 +75,7 @@
           <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
             <div 
               v-for="(file, index) in filesList" 
-              :key="index"
+              :key="file.name || file"
               @click="openFile(file)"
               @contextmenu.prevent="openContextMenu($event, file, false)"
               @touchstart="onTouchStartMenu($event, file, false)"
@@ -83,7 +83,16 @@
               class="flex items-center gap-2 p-3 rounded-lg hover:bg-gray-50 text-sm transition-all cursor-pointer group border border-transparent select-none active:scale-95"
               :class="fileSelected === (file.name || file) ? 'bg-blue-50 text-blue-700 border-blue-100' : 'text-gray-600'"
             >
-              <Icon icon="ic:baseline-folder" class="shrink-0 text-blue-500 group-hover:scale-110 transition-transform" width="22" />
+              <div v-if="isVideo(file.name || file)"
+                :ref="element => attachVisibilityObserver(element, file.name || file, false)"
+                :title="thumbnailErrors[thumbnailKey(file.name || file, false)] || ''"
+                class="relative w-14 h-14 shrink-0 overflow-hidden rounded bg-gray-800 flex items-center justify-center">
+                <img v-if="thumbnailsUrls[thumbnailKey(file.name || file, false)]"
+                  :src="thumbnailsUrls[thumbnailKey(file.name || file, false)]" :alt="file.name || file"
+                  class="w-full h-full object-cover" />
+                <Icon icon="mdi:play-circle" width="24" class="absolute text-white drop-shadow" />
+              </div>
+              <Icon v-else icon="ic:baseline-folder" class="shrink-0 text-blue-500 group-hover:scale-110 transition-transform" width="22" />
               <span class="truncate font-medium">{{ file.name || file }}</span>
             </div>
           </div>
@@ -116,22 +125,24 @@
               @touchstart="onTouchStartMenu($event, item, true)"
               @touchend="onTouchEndMenu"
               class="flex items-center transition-all select-none active:scale-95 overflow-hidden border border-gray-100 rounded-lg bg-white shadow-sm group hover:border-blue-400"
-              :class="isImage(item.name || item) && thumbnailsUrls[item.name || item] ? 'p-0' : 'p-3 gap-2'"
+              :class="isVisualMedia(item.name || item) && thumbnailsUrls[thumbnailKey(item.name || item, true)] ? 'p-0' : 'p-3 gap-2'"
             >
-              <!-- Pour les images -->
+              <!-- Pour les images et vidéos -->
               <div
-                v-if="isImage(item.name || item)"
-                :ref="(containerElement) => attachVisibilityObserver(containerElement, item.name || item)" 
-                class="w-full aspect-square overflow-hidden"
+                v-if="isVisualMedia(item.name || item)"
+                :ref="(containerElement) => attachVisibilityObserver(containerElement, item.name || item, true)"
+                class="relative w-full aspect-square overflow-hidden"
               >
                 <img
-                  v-if="thumbnailsUrls[item.name || item]"
-                  :src="thumbnailsUrls[item.name || item]"
+                  v-if="thumbnailsUrls[thumbnailKey(item.name || item, true)]"
+                  :src="thumbnailsUrls[thumbnailKey(item.name || item, true)]"
+                  :alt="item.name || item"
                   class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
                 />
                 
-                <div v-else-if="thumbnailErrors[item.name || item]" class="w-full h-full flex items-center justify-center bg-gray-50 text-xs text-red-600">
-                  Aperçu indisponible
+                <div v-else-if="thumbnailErrors[thumbnailKey(item.name || item, true)]" class="w-full h-full flex flex-col items-center justify-center bg-gray-50 text-xs text-red-600">
+                  <Icon v-if="isVideo(item.name || item)" icon="mdi:play-circle" width="28" />
+                  {{ thumbnailErrors[thumbnailKey(item.name || item, true)] }}
                 </div>
                 <div v-else class="w-full h-full flex items-center justify-center bg-gray-50">
                   <Icon
@@ -140,6 +151,10 @@
                     width="20"
                   />
                 </div>
+                <template v-if="isVideo(item.name || item) && thumbnailsUrls[thumbnailKey(item.name || item, true)]">
+                  <Icon icon="mdi:play-circle" width="36" class="absolute inset-0 m-auto text-white drop-shadow" />
+                  <span class="absolute bottom-0 inset-x-0 bg-black/60 text-white text-xs truncate px-2 py-1">{{ item.name || item }}</span>
+                </template>
               </div>
 
               <!-- Pour les autres types -->
@@ -147,11 +162,7 @@
                 v-else
                 class="w-10 h-10 shrink-0 flex items-center justify-center rounded bg-gray-50 border border-gray-100"
               >
-                <div v-if="isVideo(item.name || item)" class="w-full h-full flex items-center justify-center bg-gray-800 rounded">
-                  <Icon icon="mdi:play-circle" width="24" class="text-white opacity-90" />
-                </div>
                 <Icon
-                  v-else
                   :icon="isFile(item.name || item) ? 'vscode-icons:default-file' : 'ic:baseline-folder'"
                   width="22"
                   class="group-hover:rotate-12 transition-transform"
@@ -160,7 +171,7 @@
               </div>
 
               <span
-                v-if="!(isImage(item.name || item) && thumbnailsUrls[item.name || item])"
+                v-if="!(isVisualMedia(item.name || item) && thumbnailsUrls[thumbnailKey(item.name || item, true)])"
                 class="truncate font-medium flex-1 text-sm text-gray-600"
               >
                 {{ item.name || item }}
@@ -372,6 +383,8 @@ let touchEndX = 0;
 // --- HELPERS ---
 const isImage = (name) => /\.(jpg|jpeg|png|gif|webp|svg|heic|heif)$/i.test(name);
 const isVideo = (name) => /\.(mp4|webm|ogg|mov|mkv)$/i.test(name);
+const isVisualMedia = (name) => isImage(name) || isVideo(name);
+const thumbnailKey = (name, isSubLevel) => isSubLevel && fileSelected.value ? `${fileSelected.value}/${name}` : name;
 const isFile = (name) => {
   const fileName = typeof name === 'object' ? name.name : name;
   return /\.[a-zA-Z0-9]+$/.test(fileName);
@@ -385,18 +398,19 @@ const thumbnailPending = new Set();
 
 const pumpThumbnails = () => {
   while (thumbnailActive < 3 && thumbnailQueue.length) {
-    const { fileName, disk, filePath, generation, signal } = thumbnailQueue.shift();
+    const { fileName, key, disk, filePath, generation, signal } = thumbnailQueue.shift();
     thumbnailActive++;
     diskStore.getThumbnail(disk, filePath, false, signal).then(blob => {
-      if (generation === thumbnailGeneration) thumbnailsUrls.value[fileName] = URL.createObjectURL(blob);
+      if (generation === thumbnailGeneration) thumbnailsUrls.value[key] = URL.createObjectURL(blob);
     }).catch(error => {
       if (generation === thumbnailGeneration && !signal.aborted) {
         console.error('Erreur miniature :', fileName, error);
-        thumbnailErrors.value[fileName] = true;
+        thumbnailErrors.value[key] = isVideo(fileName) ? 'Aperçu vidéo indisponible' :
+          (error.response?.status === 422 ? 'Image trop grande' : 'Aperçu indisponible');
       }
     }).finally(() => {
       thumbnailActive--;
-      if (generation === thumbnailGeneration) thumbnailPending.delete(fileName);
+      if (generation === thumbnailGeneration) thumbnailPending.delete(key);
       pumpThumbnails();
     });
   }
@@ -405,12 +419,13 @@ const pumpThumbnails = () => {
 const visibilityObserver = new IntersectionObserver(entries => {
   entries.forEach(entry => {
     const fileName = entry.target.dataset.fileName;
-    if (!entry.isIntersecting || !fileName || thumbnailsUrls.value[fileName] ||
-        thumbnailErrors.value[fileName] || thumbnailPending.has(fileName)) return;
-    thumbnailPending.add(fileName);
+    const key = entry.target.dataset.thumbnailKey;
+    if (!entry.isIntersecting || !fileName || !key || thumbnailsUrls.value[key] ||
+        thumbnailErrors.value[key] || thumbnailPending.has(key)) return;
+    thumbnailPending.add(key);
     thumbnailQueue.push({
-      fileName, disk: selectionedDisk.value,
-      filePath: `${fileSelected.value}/${fileName}`,
+      fileName, key, disk: selectionedDisk.value,
+      filePath: key,
       generation: thumbnailGeneration, signal: thumbnailController.signal,
     });
   });
@@ -422,9 +437,10 @@ const visibilityObserver = new IntersectionObserver(entries => {
  * @param {HTMLElement} htmlElement - L'élément de la grille
  * @param {string} fileName - Le nom du fichier associé
  */
-const attachVisibilityObserver = (htmlElement, fileName) => {
+const attachVisibilityObserver = (htmlElement, fileName, isSubLevel) => {
   if (htmlElement) {
     htmlElement.dataset.fileName = fileName;
+    htmlElement.dataset.thumbnailKey = thumbnailKey(fileName, isSubLevel);
     visibilityObserver.observe(htmlElement);
   }
 };
