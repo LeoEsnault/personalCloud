@@ -63,15 +63,13 @@
           </div>
         </div>
         
-        <div v-if="filesList && filesList.length" class="pt-6 border-t border-gray-100">
+        <div v-if="selectionedDisk" class="pt-6 border-t border-gray-100">
           <div class="flex items-center justify-between mb-4">
             <div class="flex items-center gap-2 font-bold text-gray-700">
               <Icon icon="material-symbols:folder-open" width="24" class="text-blue-600" />
               <h3>Racine : {{ selectionedDisk }}</h3>
             </div>
-            <button @click="filesList = []" class="text-gray-300 hover:text-red-500 transition-colors">
-              <Icon icon="mdi:close" width="20" />
-            </button>
+            <button @click="startImportAtCurrentPath('')" class="text-blue-600 font-medium text-sm">Importer ici</button>
           </div>
           
           <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
@@ -89,17 +87,21 @@
               <span class="truncate font-medium">{{ file.name || file }}</span>
             </div>
           </div>
+          <p v-if="!filesList.length" class="text-sm text-gray-500">Ce disque est vide.</p>
         </div>
 
-        <div v-if="subFilesList && subFilesList.length" class="pt-6 border-t-2 border-blue-100 bg-blue-50/30 p-4 rounded-xl">
+        <div v-if="fileSelected" class="pt-6 border-t-2 border-blue-100 bg-blue-50/30 p-4 rounded-xl">
           <div class="flex items-center justify-between mb-4">
             <div class="flex items-center gap-2 text-gray-900 font-bold">
               <Icon icon="material-symbols:folder-special" width="24" class="text-blue-600" />
               <h3 class="truncate">{{ fileSelected }}</h3>
             </div>
-            <button @click="subFilesList = []" class="text-red-400 hover:text-red-600 transition-colors">
-              <Icon icon="mdi:close-box" width="24" />
-            </button>
+            <div class="flex items-center gap-3">
+              <button @click="startImportAtCurrentPath(fileSelected)" class="text-blue-600 font-medium text-sm">Importer ici</button>
+              <button @click="closeFolder" class="text-red-400 hover:text-red-600 transition-colors">
+                <Icon icon="mdi:close-box" width="24" />
+              </button>
+            </div>
           </div>
        
             <div
@@ -108,10 +110,10 @@
             >
            <div
               v-for="(item, index) in subFilesList"
-              :key="index"
+              :key="item.name || item"
               @click="openFile(item, true)"
-              @contextmenu.prevent="openContextMenu($event, item, false)"
-              @touchstart="onTouchStartMenu($event, item, false)"
+              @contextmenu.prevent="openContextMenu($event, item, true)"
+              @touchstart="onTouchStartMenu($event, item, true)"
               @touchend="onTouchEndMenu"
               class="flex items-center transition-all select-none active:scale-95 overflow-hidden border border-gray-100 rounded-lg bg-white shadow-sm group hover:border-blue-400"
               :class="isImage(item.name || item) && thumbnailsUrls[item.name || item] ? 'p-0' : 'p-3 gap-2'"
@@ -126,9 +128,11 @@
                   v-if="thumbnailsUrls[item.name || item]"
                   :src="thumbnailsUrls[item.name || item]"
                   class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
-                  @load="markThumbnailAsLoaded(item.name || item)"
                 />
                 
+                <div v-else-if="thumbnailErrors[item.name || item]" class="w-full h-full flex items-center justify-center bg-gray-50 text-xs text-red-600">
+                  Aperçu indisponible
+                </div>
                 <div v-else class="w-full h-full flex items-center justify-center bg-gray-50">
                   <Icon
                     icon="mdi:loading"
@@ -163,6 +167,7 @@
               </span>
             </div>
             </div>
+            <p v-if="!subFilesList.length" class="text-sm text-gray-500">Ce dossier est vide.</p>
         </div>
       </div>
 <!-- Context Menu -->
@@ -245,9 +250,13 @@
       multiple 
       class="hidden"
       @change="handleFileUpload" 
-      :webkitdirectory="isDesktop"
-      :directory="isDesktop"
+      :disabled="uploadProgress.active"
     />
+    <div v-if="uploadProgress.active" class="mt-4 text-sm text-gray-700" role="status">
+      Envoi : {{ uploadProgress.completed }} / {{ uploadProgress.total }} fichiers —
+      {{ uploadPercent }} %
+      <progress class="w-full" :value="uploadPercent" max="100"></progress>
+    </div>
     </div>
 <!-- Media Preview Modal -->
     <div 
@@ -296,6 +305,7 @@
           :src="previewMedia.url" 
           controls 
           autoplay
+          @error="toast.error('Impossible de lire cette vidéo')"
           class="max-w-full max-h-full rounded-lg shadow-2xl outline-none"
         ></video>
 
@@ -318,6 +328,7 @@ import { useAuthStore } from '@/stores/auth.store';
 import { useDiskStore } from '@/stores/disk.store';
 import { Icon } from '@iconify/vue';
 import { toast } from 'vue3-toastify';
+import { transferFile } from '@/stores/file-transfer';
 
 // --- STORES & ROUTER ---
 const router = useRouter();
@@ -338,18 +349,11 @@ const currentMediaList = ref([]);
 const currentMediaIndex = ref(-1);
 const isMediaSubLevel = ref(false);
 const thumbnailsUrls = ref({});
-const THUMBNAILS_BATCH_SIZE = ref(1);
-const loadedThumbnails = ref(new Set());
-const visibleRange = ref({ start: 0, end: THUMBNAILS_BATCH_SIZE });
-const actualPath = ref(null);
-const visibleFiles = ref([]);
-
-
-
-
-const markThumbnailAsLoaded = (fileName) => {
-  loadedThumbnails.value.add(fileName);
-};
+const thumbnailErrors = ref({});
+const uploadProgress = ref({ active: false, total: 0, completed: 0, bytes: 0, totalBytes: 0 });
+const uploadPercent = computed(() => uploadProgress.value.totalBytes
+  ? Math.round(uploadProgress.value.bytes * 100 / uploadProgress.value.totalBytes)
+  : (uploadProgress.value.completed === uploadProgress.value.total ? 100 : 0));
 
 // détection iphone
 const isDesktop = computed(() => {
@@ -357,6 +361,7 @@ const isDesktop = computed(() => {
 });
 
 const fileInput = ref(null);
+let uploadTarget = '';
 const contextMenu = ref({ show: false, item: null, isSubLevel: false });
 let longPressTimer = null;
 
@@ -365,56 +370,52 @@ let touchStartX = 0;
 let touchEndX = 0;
 
 // --- HELPERS ---
-const isImage = (name) => /\.(jpg|jpeg|png|gif|webp|svg)$/i.test(name);
+const isImage = (name) => /\.(jpg|jpeg|png|gif|webp|svg|heic|heif)$/i.test(name);
 const isVideo = (name) => /\.(mp4|webm|ogg|mov|mkv)$/i.test(name);
 const isFile = (name) => {
   const fileName = typeof name === 'object' ? name.name : name;
   return /\.[a-zA-Z0-9]+$/.test(fileName);
 };
 
-// Fonction pour charger les miniatures dans la plage visible
-const loadVisibleThumbnails = async () => {
-  // On ne boucle que sur les noms de fichiers actuellement à l'écran
-  for (const fileName of visibleFiles.value) {
-    
-    // On vérifie si on n'a pas déjà généré la miniature
-    if (!thumbnailsUrls.value[fileName] && !loadedThumbnails.value.has(fileName)) {
-      try {
-        // Préparation du chemin
-        let pathToSend = fileSelected.value ? `${fileSelected.value}/${fileName}` : fileName;
-        
-        // 1. Récupération du fichier original
-        const originalBlob = await diskStore.getMediaFile(selectionedDisk.value, pathToSend);
-        
-        // 2. Compression (0.2 de qualité pour être ultra léger)
-        const compressedBlob = await compressImage(originalBlob, 155, 0.1);
-        
-        // 3. Stockage et marquage
-        thumbnailsUrls.value[fileName] = URL.createObjectURL(compressedBlob);
-        loadedThumbnails.value.add(fileName);
+let thumbnailGeneration = 0;
+let thumbnailActive = 0;
+let thumbnailController = new AbortController();
+let thumbnailQueue = [];
+const thumbnailPending = new Set();
 
-      } catch (e) {
-        console.error("Erreur miniature pour :", fileName, e);
+const pumpThumbnails = () => {
+  while (thumbnailActive < 3 && thumbnailQueue.length) {
+    const { fileName, disk, filePath, generation, signal } = thumbnailQueue.shift();
+    thumbnailActive++;
+    diskStore.getThumbnail(disk, filePath, false, signal).then(blob => {
+      if (generation === thumbnailGeneration) thumbnailsUrls.value[fileName] = URL.createObjectURL(blob);
+    }).catch(error => {
+      if (generation === thumbnailGeneration && !signal.aborted) {
+        console.error('Erreur miniature :', fileName, error);
+        thumbnailErrors.value[fileName] = true;
       }
-    }
+    }).finally(() => {
+      thumbnailActive--;
+      if (generation === thumbnailGeneration) thumbnailPending.delete(fileName);
+      pumpThumbnails();
+    });
   }
 };
 
-const visibilityObserver = new IntersectionObserver((observedEntries) => {
-  observedEntries.forEach(entry => {
+const visibilityObserver = new IntersectionObserver(entries => {
+  entries.forEach(entry => {
     const fileName = entry.target.dataset.fileName;
-    
-    if (entry.isIntersecting) {
-      // L'élément entre dans le viewport
-      if (!visibleFiles.value.includes(fileName)) {
-        visibleFiles.value.push(fileName);
-      }
-    } else {
-      // L'élément sort du viewport
-      visibleFiles.value = visibleFiles.value.filter(name => name !== fileName);
-    }
+    if (!entry.isIntersecting || !fileName || thumbnailsUrls.value[fileName] ||
+        thumbnailErrors.value[fileName] || thumbnailPending.has(fileName)) return;
+    thumbnailPending.add(fileName);
+    thumbnailQueue.push({
+      fileName, disk: selectionedDisk.value,
+      filePath: `${fileSelected.value}/${fileName}`,
+      generation: thumbnailGeneration, signal: thumbnailController.signal,
+    });
   });
-}, { threshold: 0.1 });
+  pumpThumbnails();
+}, { rootMargin: '200px' });
 
 /**
  * Attache l'élément du DOM à l'observateur de visibilité
@@ -428,50 +429,17 @@ const attachVisibilityObserver = (htmlElement, fileName) => {
   }
 };
 
-/**
- * Fonction utilitaire pour compresser une image
- */
-const compressImage = (blob, maxWidth, quality) => {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.src = URL.createObjectURL(blob);
-    
-    img.onload = () => {
-      URL.revokeObjectURL(img.src); 
-      
-      const canvas = document.createElement('canvas');
-      const ratio = maxWidth / img.width;
-      canvas.width = maxWidth;
-      canvas.height = img.height * ratio;
-
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-      // Exportation en webp basse qualité
-      canvas.toBlob((result) => {
-        resolve(result);
-      }, 'image/webp', quality);
-    };
-  });
+const resetThumbnails = () => {
+  thumbnailGeneration++;
+  thumbnailController.abort();
+  thumbnailController = new AbortController();
+  visibilityObserver.disconnect();
+  thumbnailQueue = [];
+  thumbnailPending.clear();
+  Object.values(thumbnailsUrls.value).forEach(url => URL.revokeObjectURL(url));
+  thumbnailsUrls.value = {};
+  thumbnailErrors.value = {};
 };
-
-
-let isWorking = false; 
-
-const handleScroll = async () => {
-//  1. Si on est déjà en train de charger, on ignore TOTALEMENT le scroll
-  if (isWorking) return;
-
-  // 2. On ne déclenche que si on a scrollé significativement vers le bas
-  else {
-    isWorking = true; 
-
-      // On attend que les images soient traitées avant de libérer le scroll
-      await loadVisibleThumbnails();
-      
-    }
-    isWorking = false; 
-  }
 
 // --- GESTION DU MENU D'ACTIONS (Context Menu) ---
 const openContextMenu = (e, item, isSubLevel) => {
@@ -491,7 +459,7 @@ const onTouchEndMenu = () => clearTimeout(longPressTimer);
 const handleGlobalDownload = async () => {
   const { item, isSubLevel } = contextMenu.value;
   const name = item?.name || item;
-  const pathToSend = actualPath.value || (isSubLevel && fileSelected.value) ? `${fileSelected.value}/${name}` : name;
+  const pathToSend = isSubLevel && fileSelected.value ? `${fileSelected.value}/${name}` : name;
   const isFileItem = isFile(name);
 
   closeContextMenu();
@@ -527,50 +495,89 @@ const handleGlobalDownload = async () => {
 
 // --- IMPORTATION ---
 const actionImport = () => {
+  const { item, isSubLevel } = contextMenu.value;
+  const name = item?.name || item;
+  uploadTarget = isFile(name) ? (isSubLevel ? fileSelected.value : '') :
+    (isSubLevel && fileSelected.value ? `${fileSelected.value}/${name}` : name);
   closeContextMenu();
-  // Réinitialiser l'attribut webkitdirectory pour forcer le mode fichier
   fileInput.value.removeAttribute('webkitdirectory');
   fileInput.value.removeAttribute('mozdirectory');
   fileInput.value.click();
 };
 
 const actionImportFolder = () => {
+  const { item, isSubLevel } = contextMenu.value;
+  const name = item?.name || item;
+  uploadTarget = isFile(name) ? (isSubLevel ? fileSelected.value : '') :
+    (isSubLevel && fileSelected.value ? `${fileSelected.value}/${name}` : name);
   closeContextMenu();
-  // Activer l'attribut webkitdirectory pour le mode dossier
   fileInput.value.setAttribute('webkitdirectory', '');
   fileInput.value.setAttribute('mozdirectory', '');
   fileInput.value.click();
 };
 
+const startImportAtCurrentPath = path => {
+  uploadTarget = path || '';
+  fileInput.value.removeAttribute('webkitdirectory');
+  fileInput.value.removeAttribute('mozdirectory');
+  fileInput.value.click();
+};
+
 const handleFileUpload = async (event) => {
-  const files = event.target.files;
+  const files = Array.from(event.target.files);
   if (!files.length) return;
-
-  const currentPath = fileSelected.value || '';
-  const formData = new FormData();
-  Array.from(files).forEach(f => formData.append('files', f));
-
-  const idToast = toast.loading(`Envoi de ${files.length} fichier(s)...`);
-
+  const disk = selectionedDisk.value;
+  const target = uploadTarget;
+  const progress = new Array(files.length).fill(0);
+  const errors = [];
+  const renamed = [];
+  let next = 0;
+  uploadProgress.value = {
+    active: true, total: files.length, completed: 0, bytes: 0,
+    totalBytes: files.reduce((total, file) => total + file.size, 0),
+  };
+  const worker = async () => {
+    while (next < files.length) {
+      const index = next++;
+      const file = files[index];
+      try {
+        const result = await transferFile(diskStore, disk, target, file, bytes => {
+          progress[index] = bytes;
+          uploadProgress.value.bytes = progress.reduce((total, value) => total + value, 0);
+        }, message => toast.info(message, { autoClose: 8000 }));
+        if (result.savedAs && result.savedAs !== file.name) renamed.push(`${file.name} → ${result.savedAs}`);
+        uploadProgress.value.completed++;
+      } catch (error) {
+        console.error('Erreur de transfert :', file.name, error);
+        errors.push(`${file.name} : ${error.response?.data?.message || error.message}`);
+      }
+    }
+  };
   try {
-    await diskStore.uploadFiles(selectionedDisk.value, currentPath, formData);
-    toast.update(idToast, { render: "Importation terminée", type: "success", isLoading: false, autoClose: 2000 });
-    
-    // Refresh
-    if (currentPath) {
-      subFilesList.value = await diskStore.getFileContenu(selectionedDisk.value, currentPath);
+    await Promise.all(Array.from({ length: Math.min(2, files.length) }, worker));
+    if (errors.length) {
+      errors.forEach(message => toast.error(message, { autoClose: 10000 }));
+      toast.error(`${errors.length} fichier(s) non envoyé(s). Sélectionnez-les à nouveau pour reprendre.`);
     } else {
-      filesList.value = await diskStore.getFiles(selectionedDisk.value);
+      toast.success(`${files.length} fichier(s) envoyé(s).`);
+    }
+    renamed.forEach(message => toast.info(`Fichier renommé : ${message}`, { autoClose: 8000 }));
+    if (selectionedDisk.value === disk) {
+      filesList.value = await diskStore.getFiles(disk);
+      if (fileSelected.value) subFilesList.value = await diskStore.getFileContenu(disk, fileSelected.value);
     }
   } catch (error) {
-    toast.update(idToast, { render: "Erreur lors de l'envoi", type: "error", isLoading: false, autoClose: 3000 });
+    console.error(error);
+    toast.error('Impossible de mettre à jour la liste des fichiers.');
   } finally {
+    uploadProgress.value.active = false;
     event.target.value = '';
   }
 };
 
 // --- NAVIGATION & RÉPERTOIRES ---
 async function handleDiskClick(disk) {
+  resetThumbnails();
   selectionedDisk.value = disk._mounted;
   filesList.value = []; subFilesList.value = []; fileSelected.value = null;
   try {
@@ -584,8 +591,6 @@ async function openFile(file, isSubLevel = false) {
   const fileName = file.name || file;
   let pathToSend = (isSubLevel && fileSelected.value) ? `${fileSelected.value}/${fileName}` : fileName;
 
-  actualPath.value = pathToSend;
-
   if (isImage(fileName) || isVideo(fileName)) {
     const list = isSubLevel ? subFilesList.value : filesList.value;
     currentMediaList.value = list.filter(f => isImage(f.name || f) || isVideo(f.name || f));
@@ -597,36 +602,45 @@ async function openFile(file, isSubLevel = false) {
 
  if (isFile(fileName)) return;
 
-  fileSelected.value = pathToSend;
   try {
     const response = await diskStore.getFileContenu(selectionedDisk.value, pathToSend);
+    resetThumbnails();
+    fileSelected.value = pathToSend;
     subFilesList.value = response || [];
-
-
-    // Réinitialise le chargement des miniatures
-    loadedThumbnails.value.clear();
-    thumbnailsUrls.value = {};
-    visibleRange.value = { start: 0, end: THUMBNAILS_BATCH_SIZE };
-
-    // Charge les premières miniatures
-    await loadVisibleThumbnails();
   } catch (error) {
     toast.error('Erreur lecture dossier');
   }
 }
 
+const closeFolder = () => {
+  resetThumbnails();
+  subFilesList.value = [];
+  fileSelected.value = null;
+};
+
+let mediaGeneration = 0;
 const loadMediaObject = async (fileName, isSub) => {
+  const generation = ++mediaGeneration;
   try {
     let pathToSend = (isSub && fileSelected.value) ? `${fileSelected.value}/${fileName}` : fileName;
+    const type = isImage(fileName) ? 'image' : 'video';
+    const url = type === 'video' ? await diskStore.getMediaUrl(selectionedDisk.value, pathToSend) :
+      URL.createObjectURL(/\.(heic|heif)$/i.test(fileName)
+        ? await diskStore.getThumbnail(selectionedDisk.value, pathToSend, true)
+        : await diskStore.getMediaFile(selectionedDisk.value, pathToSend));
+    if (generation !== mediaGeneration) {
+      if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+      return;
+    }
     if (previewMedia.value.url?.startsWith('blob:')) URL.revokeObjectURL(previewMedia.value.url);
-
-    const blob = await diskStore.getMediaFile(selectionedDisk.value, pathToSend);
     previewMedia.value = {
-      type: isImage(fileName) ? 'image' : 'video',
-      url: URL.createObjectURL(blob)
+      type, url
     };
   } catch (e) {
-    toast.error('Erreur de chargement média');
+    if (generation === mediaGeneration) {
+      console.error(e);
+      toast.error('Erreur de chargement média');
+    }
   }
 };
 
@@ -686,6 +700,7 @@ const toggleFullscreen = async () => {
 };
 
 const closeMedia = async () => {
+  mediaGeneration++;
   if (document.fullscreenElement) await document.exitFullscreen();
   if (previewMedia.value.url?.startsWith('blob:')) URL.revokeObjectURL(previewMedia.value.url);
   previewMedia.value = { type: null, url: null };
@@ -703,8 +718,6 @@ async function logout() {
 }
 
 onMounted(async () => {
-  window.addEventListener('scroll', handleScroll);
-
   try {
     const data = await diskStore.fetchDiskUtile();
     diskUtil.value = data;
@@ -715,7 +728,9 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  window.removeEventListener('scroll', handleScroll);
+  mediaGeneration++;
+  resetThumbnails();
+  if (previewMedia.value.url?.startsWith('blob:')) URL.revokeObjectURL(previewMedia.value.url);
 });
 
 </script>

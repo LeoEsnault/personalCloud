@@ -14,18 +14,18 @@ async function bootstrap() {
 
   await app.register(contentParser, {
     limits: {
-      fieldNameSize: 10000,      
-      fieldSize: 10000000000,         
-      fields: 100000000000,              
-      fileSize: 100000000000000,   
-      files: 1000000000,               
-      headerPairs: 2000000000,        
+      fieldNameSize: 256,
+      fieldSize: 1024 * 1024,
+      fields: 20,
+      fileSize: 20 * 1024 * 1024 * 1024,
+      files: 100,
+      headerPairs: 200,
     },
   });
 
   app.enableCors({
     origin: process.env.FRONTEND_URL,
-    allowedHeaders: ['Content-Type', 'Authorization', 'files'], 
+    allowedHeaders: ['Content-Type', 'Authorization', 'Range'],
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
     credentials: true,
   });

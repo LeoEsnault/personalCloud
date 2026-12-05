@@ -76,6 +76,23 @@ export const useDiskStore = defineStore('disk', () => {
         }
     }
 
+    async function getThumbnail(diskPath, filePath, preview = false, signal) {
+            const response = await axios.get(`${import.meta.env.VITE_BACK_URL}/disk/thumbnail`, {
+                headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+                params: { diskPath, filePath, preview: preview ? '1' : '0' },
+                responseType: 'blob',
+                signal,
+            });
+            return response.data;
+        }
+
+    async function getMediaUrl(diskPath, filePath) {
+            const { data } = await axios.post(`${import.meta.env.VITE_BACK_URL}/disk/mediaTicket`,
+                { diskPath, filePath },
+                { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } });
+            return `${import.meta.env.VITE_BACK_URL}/disk/media?ticket=${encodeURIComponent(data.ticket)}`;
+    }
+
     async function downloadFolderAsZip(selectionedDisk, filePath){
          if (!filePath.startsWith('/')) {
                 filePath = '/' + filePath;
@@ -111,35 +128,40 @@ export const useDiskStore = defineStore('disk', () => {
 
     }
 
-async function uploadFiles(selectionedDisk, currentPath, formData) {
+    const uploadHeaders = () => ({ Authorization: `Bearer ${localStorage.getItem('token')}` });
+    const uploadParams = (diskPath, filePath) => ({ diskPath, filePath });
 
-  if (!currentPath.startsWith('/')) {
-    currentPath = '/' + currentPath;
-  }
+    async function startUpload(diskPath, filePath, file) {
+        const { data } = await axios.post(`${import.meta.env.VITE_BACK_URL}/disk/uploads`,
+            { diskPath, filePath, name: file.name, size: file.size }, { headers: uploadHeaders() });
+        return data;
+    }
 
-  if (!selectionedDisk || !currentPath || !formData) {
-    console.error('Erreur dans la récupération du fichier');
-    throw new Error('Pas de chemin de disque');
-  }
-  try {
-   
-    const response = await axios.post(`${import.meta.env.VITE_BACK_URL}/disk/uploadFiles`, formData, {
-      headers: {
-        Authorization: `Bearer ${localStorage.getItem('token')}`,
-        'Content-Type': 'multipart/form-data',
-      },
-      params: {
-        diskPath: selectionedDisk,
-        filePath: currentPath,
-      },
-    });
-    return response.data;
-  } catch (error) {
-    console.error('Erreur dans l\'envoi du fichier');
-    throw new Error('Erreur dans l\'envoi du fichier');
-  }
-}
+    async function getUpload(diskPath, filePath, id) {
+        const { data } = await axios.get(`${import.meta.env.VITE_BACK_URL}/disk/uploads/${id}`, {
+            headers: uploadHeaders(), params: uploadParams(diskPath, filePath),
+        });
+        return data;
+    }
 
-    return { fetchDiskUtile, getFiles, getFileContenu, getMediaFile, downloadFolderAsZip, uploadFiles  };
+    async function uploadChunk(diskPath, filePath, id, offset, chunk, onProgress) {
+        const formData = new FormData();
+        formData.append('file', chunk, 'chunk');
+        const { data } = await axios.post(`${import.meta.env.VITE_BACK_URL}/disk/uploads/${id}/chunk`, formData, {
+            headers: uploadHeaders(), params: { ...uploadParams(diskPath, filePath), offset },
+            onUploadProgress: onProgress,
+        });
+        return data;
+    }
+
+    async function completeUpload(diskPath, filePath, id) {
+        const { data } = await axios.post(`${import.meta.env.VITE_BACK_URL}/disk/uploads/${id}/complete`, null, {
+            headers: uploadHeaders(), params: uploadParams(diskPath, filePath),
+        });
+        return data;
+    }
+
+    return { fetchDiskUtile, getFiles, getFileContenu, getMediaFile, getThumbnail, getMediaUrl,
+        downloadFolderAsZip, startUpload, getUpload, uploadChunk, completeUpload };
 
 })

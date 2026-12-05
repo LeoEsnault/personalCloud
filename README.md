@@ -44,6 +44,50 @@ vous pouvez utiliser aussi un certificat auto-signé, certbot avec une redirecti
 
 n'oubliez pas de configurer `FRONTEND_URL` dans le `.env` du back pour les CORS.
 
+### Fichiers et performances
+
+- Les dossiers sont limités aux disques détectés par le serveur. Les chemins
+  contenant `..`, les liens symboliques qui sortent du disque choisi et les
+  points de montage d'un autre système de fichiers sont refusés. Cette
+  vérification ne remplace pas une isolation système contre des modifications
+  concurrentes par d'autres processus locaux. **Cela ne limite pas l'accès à certains dossiers du disque** : par
+  exemple, si `/` est accessible, tous les fichiers accessibles au compte du
+  serveur sur ce disque peuvent l'être aussi. Utilisez un compte système aux
+  droits restreints et ne partagez pas les identifiants.
+- Les miniatures sont générées côté serveur et conservées dans le dossier
+  temporaire du système (`personalcloud-thumbnails-<uid>`). Elles sont
+  régénérées si la taille ou la date de modification de l'original change.
+  HEIC/HEIF est pris en charge pour les aperçus ; leur décodage est limité aux
+  fichiers de 100 Mio. Le téléchargement conserve le fichier original.
+- Les vidéos compatibles avec le navigateur sont lues par plages HTTP. Les
+  liens de lecture contiennent un accès temporaire : ne les partagez pas.
+  La lecture cesse d'être autorisée lorsque la session expire ou est révoquée.
+- Les fichiers sont envoyés par blocs de 4 Mio, avec deux fichiers simultanés
+  au maximum. La taille maximale est de 20 Gio par fichier. Un fichier portant
+  un nom déjà présent est conservé sous un nouveau nom, sans écrasement.
+  Les importations de dossiers conservent leur arborescence.
+- Après une interruption ou un rechargement, reconnectez-vous si nécessaire et
+  sélectionnez à nouveau les mêmes fichiers dans le **même navigateur** et
+  vers le même dossier. Les blocs déjà reçus sont vérifiés avant la reprise.
+  Effacer les données du navigateur empêche de retrouver le transfert. HTTPS
+  (ou localhost) est nécessaire pour la vérification des blocs.
+- Les transferts inachevés sont conservés dans `.personalcloud-uploads` à
+  l'intérieur du dossier de destination. Ils ne sont pas supprimés
+  automatiquement. Pour récupérer leur espace, supprimez manuellement ce
+  dossier uniquement lorsque tous ses transferts sont terminés ou abandonnés ;
+  les transferts non terminés ne pourront alors plus être repris. Le cache des
+  miniatures peut également être supprimé lorsqu'aucune génération n'est en
+  cours ; il sera recréé. Prévoyez un espace disque suffisant.
+- La finalisation utilise des liens physiques pour éviter les écrasements :
+  le système de fichiers de destination doit les prendre en charge. Les ZIP
+  refusent les dossiers contenant des liens symboliques et sont encore
+  assemblés en mémoire. Configurez les limites de taille et les délais de votre
+  éventuel proxy en conséquence.
+
+Sur iOS, l'import reste une sélection manuelle depuis le navigateur : cette
+application web ne synchronise pas automatiquement la photothèque en
+arrière-plan et ne supprime pas les photos de l'appareil.
+
 4- build et déployer
 
 Pour le front lancer npm run build
