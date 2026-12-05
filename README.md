@@ -56,7 +56,9 @@ n'oubliez pas de configurer `FRONTEND_URL` dans le `.env` du back pour les CORS.
   droits restreints et ne partagez pas les identifiants.
 - Les miniatures sont générées côté serveur et conservées dans le dossier
   temporaire du système (`personalcloud-thumbnails-<uid>`). Elles sont
-  régénérées si la taille ou la date de modification de l'original change.
+  demandées uniquement pour les éléments visibles ; les chargements devenus
+  inutiles sont annulés lors du défilement. Elles sont régénérées si la taille
+  ou la date de modification de l'original change.
   HEIC/HEIF est pris en charge pour les aperçus ; leur décodage est limité aux
   fichiers de 100 Mio. Les aperçus sont limités à 250 mégapixels pour éviter
   une consommation excessive de mémoire. Le téléchargement conserve le fichier

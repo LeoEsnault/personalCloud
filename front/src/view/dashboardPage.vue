@@ -340,6 +340,7 @@ import { useDiskStore } from '@/stores/disk.store';
 import { Icon } from '@iconify/vue';
 import { toast } from 'vue3-toastify';
 import { transferFile } from '@/stores/file-transfer';
+import { createThumbnailScheduler } from '@/stores/thumbnail-scheduler';
 
 // --- STORES & ROUTER ---
 const router = useRouter();
@@ -390,47 +391,31 @@ const isFile = (name) => {
   return /\.[a-zA-Z0-9]+$/.test(fileName);
 };
 
-let thumbnailGeneration = 0;
-let thumbnailActive = 0;
-let thumbnailController = new AbortController();
-let thumbnailQueue = [];
-const thumbnailPending = new Set();
-
-const pumpThumbnails = () => {
-  while (thumbnailActive < 3 && thumbnailQueue.length) {
-    const { fileName, key, disk, filePath, generation, signal } = thumbnailQueue.shift();
-    thumbnailActive++;
-    diskStore.getThumbnail(disk, filePath, false, signal).then(blob => {
-      if (generation === thumbnailGeneration) thumbnailsUrls.value[key] = URL.createObjectURL(blob);
-    }).catch(error => {
-      if (generation === thumbnailGeneration && !signal.aborted) {
-        console.error('Erreur miniature :', fileName, error);
-        thumbnailErrors.value[key] = isVideo(fileName) ? 'Aperçu vidéo indisponible' :
-          (error.response?.status === 422 ? 'Image trop grande' : 'Aperçu indisponible');
-      }
-    }).finally(() => {
-      thumbnailActive--;
-      if (generation === thumbnailGeneration) thumbnailPending.delete(key);
-      pumpThumbnails();
-    });
-  }
-};
+const thumbnailScheduler = createThumbnailScheduler({
+  load: (item, signal) => diskStore.getThumbnail(item.disk, item.key, false, signal),
+  onLoaded: (item, blob) => {
+    thumbnailsUrls.value[item.key] = URL.createObjectURL(blob);
+  },
+  onError: (item, error) => {
+    console.error('Erreur miniature :', item.fileName, error);
+    thumbnailErrors.value[item.key] = isVideo(item.fileName) ? 'Aperçu vidéo indisponible' :
+      (error.response?.status === 422 ? 'Image trop grande' : 'Aperçu indisponible');
+  },
+});
 
 const visibilityObserver = new IntersectionObserver(entries => {
   entries.forEach(entry => {
     const fileName = entry.target.dataset.fileName;
     const key = entry.target.dataset.thumbnailKey;
-    if (!entry.isIntersecting || !fileName || !key || thumbnailsUrls.value[key] ||
-        thumbnailErrors.value[key] || thumbnailPending.has(key)) return;
-    thumbnailPending.add(key);
-    thumbnailQueue.push({
-      fileName, key, disk: selectionedDisk.value,
-      filePath: key,
-      generation: thumbnailGeneration, signal: thumbnailController.signal,
-    });
+    if (!key) return;
+    if (!entry.isIntersecting) {
+      thumbnailScheduler.hide(key);
+      return;
+    }
+    if (!fileName || thumbnailsUrls.value[key] || thumbnailErrors.value[key]) return;
+    thumbnailScheduler.show({ fileName, key, disk: selectionedDisk.value });
   });
-  pumpThumbnails();
-}, { rootMargin: '200px' });
+});
 
 /**
  * Attache l'élément du DOM à l'observateur de visibilité
@@ -446,12 +431,8 @@ const attachVisibilityObserver = (htmlElement, fileName, isSubLevel) => {
 };
 
 const resetThumbnails = () => {
-  thumbnailGeneration++;
-  thumbnailController.abort();
-  thumbnailController = new AbortController();
   visibilityObserver.disconnect();
-  thumbnailQueue = [];
-  thumbnailPending.clear();
+  thumbnailScheduler.clear();
   Object.values(thumbnailsUrls.value).forEach(url => URL.revokeObjectURL(url));
   thumbnailsUrls.value = {};
   thumbnailErrors.value = {};
